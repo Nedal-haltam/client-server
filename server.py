@@ -46,7 +46,7 @@ def recv_all(sock, n):
 # --- Worker Signals ---
 class ServerSignals(QObject):
     log = Signal(str)
-    client_connected = Signal(str, object) # ip, socket_obj
+    client_connected = Signal(str, object) # ip_port, socket_obj
     client_disconnected = Signal(str)
     image_received = Signal(str, str, str, str) # ip, timestamp, image_base64, metadata
 
@@ -59,6 +59,7 @@ class NetworkServer(QObject):
         self.server_socket = None
         self.signals = ServerSignals()
         self.clients = {} # {ip_port_str: socket}
+        self.blacklist = set() # Set of banned IPs (strings)
 
     def start_server(self):
         self.running = True
@@ -73,7 +74,16 @@ class NetworkServer(QObject):
 
             while self.running:
                 client_sock, addr = self.server_socket.accept()
-                ip_id = f"{addr[0]}:{addr[1]}"
+                ip_only = addr[0]
+                ip_id = f"{addr[0]}:{addr[1]}" # IP:Port for unique ID
+                
+                # --- BLACKLIST CHECK ---
+                if ip_only in self.blacklist:
+                    self.signals.log.emit(f"Blocked connection attempt from blacklisted IP: {ip_only}")
+                    client_sock.close()
+                    continue
+                # -----------------------
+
                 self.clients[ip_id] = client_sock
                 self.signals.client_connected.emit(ip_id, client_sock)
                 self.signals.log.emit(f"New connection: {ip_id}")
@@ -149,12 +159,21 @@ class NetworkServer(QObject):
         else:
             self.signals.log.emit(f"Target {target_ip} not found.")
 
+    def add_to_blacklist(self, ip):
+        self.blacklist.add(ip)
+        self.signals.log.emit(f"IP added to blacklist: {ip}")
+
+    def remove_from_blacklist(self, ip):
+        if ip in self.blacklist:
+            self.blacklist.remove(ip)
+            self.signals.log.emit(f"IP removed from blacklist: {ip}")
+
 # --- Main GUI ---
 class ServerGUI(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Distributed Control Server")
-        self.resize(1000, 700)
+        self.resize(1000, 750)
         
         self.server = NetworkServer()
         self.setup_ui()
@@ -175,24 +194,27 @@ class ServerGUI(QMainWindow):
         grp_clients = QGroupBox("Client Management")
         client_layout = QVBoxLayout()
         
-        # Manual Add (as requested)
-        add_layout = QHBoxLayout()
-        self.txt_manual_ip = QLineEdit()
-        self.txt_manual_ip.setPlaceholderText("Enter Client IP (Simulated)")
-        btn_add = QPushButton("Add Client") # Mostly visual as connection is TCP
-        add_layout.addWidget(self.txt_manual_ip)
-        add_layout.addWidget(btn_add)
-        
         self.list_clients = QListWidget()
-        btn_remove = QPushButton("Remove Selected")
+        btn_ban = QPushButton("Ban & Remove Selected")
+        btn_ban.setStyleSheet("background-color: #ffcccc; color: darkred;")
         
-        client_layout.addLayout(add_layout)
         client_layout.addWidget(QLabel("Connected Clients:"))
         client_layout.addWidget(self.list_clients)
-        client_layout.addWidget(btn_remove)
+        client_layout.addWidget(btn_ban)
         grp_clients.setLayout(client_layout)
         
-        # 2. Query Panel
+        # 2. Blacklist Management
+        grp_blacklist = QGroupBox("Blacklist Management")
+        blacklist_layout = QVBoxLayout()
+        
+        self.list_blacklist = QListWidget()
+        btn_unban = QPushButton("Unban Selected")
+        
+        blacklist_layout.addWidget(self.list_blacklist)
+        blacklist_layout.addWidget(btn_unban)
+        grp_blacklist.setLayout(blacklist_layout)
+        
+        # 3. Query Panel
         grp_query = QGroupBox("Query Panel")
         query_layout = QVBoxLayout()
         
@@ -207,7 +229,7 @@ class ServerGUI(QMainWindow):
         query_layout.addWidget(btn_broadcast)
         grp_query.setLayout(query_layout)
         
-        # 3. Logs
+        # 4. Logs
         grp_log = QGroupBox("System Logs")
         log_layout = QVBoxLayout()
         self.txt_log = QTextEdit()
@@ -216,6 +238,7 @@ class ServerGUI(QMainWindow):
         grp_log.setLayout(log_layout)
 
         left_layout.addWidget(grp_clients)
+        left_layout.addWidget(grp_blacklist) # Added Blacklist group
         left_layout.addWidget(grp_query)
         left_layout.addWidget(grp_log)
         
@@ -247,15 +270,15 @@ class ServerGUI(QMainWindow):
         
         splitter.addWidget(left_widget)
         splitter.addWidget(right_widget)
-        splitter.setSizes([300, 700])
+        splitter.setSizes([350, 650])
         
         main_layout.addWidget(splitter)
         
         # Connect Buttons
         btn_send.clicked.connect(self.on_send_clicked)
         btn_broadcast.clicked.connect(self.on_broadcast_clicked)
-        btn_remove.clicked.connect(self.remove_client)
-        btn_add.clicked.connect(lambda: self.log(f"Manual add not needed (Auto-discovery active)."))
+        btn_ban.clicked.connect(self.ban_client) # Changed to ban logic
+        btn_unban.clicked.connect(self.unban_client) # New unban logic
 
     def connect_signals(self):
         self.server.signals.log.connect(self.log)
@@ -278,17 +301,40 @@ class ServerGUI(QMainWindow):
         for item in items:
             self.list_clients.takeItem(self.list_clients.row(item))
 
-    def remove_client(self):
-        # This forcibly closes the connection
+    def ban_client(self):
+        """Removes the client and adds their IP to the blacklist."""
         current_item = self.list_clients.currentItem()
         if current_item:
-            ip = current_item.text()
-            if ip in self.server.clients:
+            ip_id = current_item.text()
+            # Parse IP only (remove port)
+            ip_only = ip_id.split(':')[0]
+            
+            # Add to blacklist set
+            self.server.add_to_blacklist(ip_only)
+            
+            # Add to Blacklist UI
+            if not self.list_blacklist.findItems(ip_only, Qt.MatchExactly):
+                self.list_blacklist.addItem(ip_only)
+
+            # Close existing connection
+            if ip_id in self.server.clients:
                 try:
-                    self.server.clients[ip].close()
+                    self.server.clients[ip_id].close()
                 except:
                     pass
-                # The thread will clean up and trigger the disconnected signal
+                # Signals will handle the removal from the "Connected" list
+        else:
+             QMessageBox.warning(self, "Warning", "Select a connected client to ban.")
+
+    def unban_client(self):
+        """Removes the IP from blacklist to allow reconnection."""
+        current_item = self.list_blacklist.currentItem()
+        if current_item:
+            ip_only = current_item.text()
+            self.server.remove_from_blacklist(ip_only)
+            self.list_blacklist.takeItem(self.list_blacklist.row(current_item))
+        else:
+             QMessageBox.warning(self, "Warning", "Select a blacklisted IP to unban.")
 
     def on_send_clicked(self):
         current = self.list_clients.currentItem()
