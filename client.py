@@ -23,17 +23,10 @@ def send_json(sock, data_dict):
         return False
 
 def recv_json(sock):
-    try:
-        raw_len = recv_all(sock, 4)
-        if not raw_len: return None
-        msg_len = struct.unpack('>I', raw_len)[0]
-        
-        payload = recv_all(sock, msg_len)
-        if not payload: return None
-        return json.loads(payload.decode('utf-8'))
-    except Exception as e:
-        print(f"Recv Error: {e}")
-        return None
+    header = recv_all(sock, 4)
+    if not header: return None
+    payload = recv_all(sock, struct.unpack('>I', header)[0])
+    return json.loads(payload) if payload else None
 
 def recv_all(sock, n):
     data = b''
@@ -65,27 +58,26 @@ def get_images_to_respond(command_text, n):
     return rets
 
 def run_client(callback_get_images):
-    while True:
+    running = True
+    while running:
         try:
             print(f"Attempting connection to {SERVER_IP}:{SERVER_PORT}...")
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(5)
             sock.connect((SERVER_IP, SERVER_PORT))
-            sock.settimeout(None)
-            
+            sock.settimeout(1.0)
             print(f"Connected to Server!")
-            
             while True:
-                query = recv_json(sock)
-                if not query:
-                    print("Server closed connection.")
-                    break
-                
+                try:
+                    query = recv_json(sock)
+                    if not query:
+                        print("Server closed connection.")
+                        break
+                except (socket.timeout, TimeoutError):
+                    continue
                 print(f"Received Query: {query}")
-                
                 if query.get('type') == 'query':
-                    command_text = query.get('command')
-                    
+                    command_text = query.get('command')                    
                     imgs = callback_get_images(command_text, 2)
                     for img in imgs:
                         response = {
@@ -98,19 +90,19 @@ def run_client(callback_get_images):
                             print("Response sent successfully.")
                         else:
                             break
-
-
-        except ConnectionRefusedError:
-            print("Connection failed. Server might be offline.")
+        except KeyboardInterrupt:
+            print("Client shutting down.")
+            sock.close()
+            running = False
         except Exception as e:
-            print(f"Error: {e}")
+            print(f"\033[91mConnection error: {e}\033[0m")
+            continue
         finally:
-            try:
-                sock.close()
-            except:
-                pass
-            print("Reconnecting in 3 seconds...")
-            time.sleep(3)
+            try: sock.close()
+            except: pass
+            if running:
+                print("Reconnecting in 3 seconds...")
+                time.sleep(3)
 
 if __name__ == "__main__":
     run_client(get_images_to_respond)
