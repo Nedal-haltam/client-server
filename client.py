@@ -58,7 +58,13 @@ def generate_image(text_overlay):
     jpg_as_text = base64.b64encode(buffer).decode('utf-8')
     return jpg_as_text
 
-def run_client():
+def get_images_to_respond(command_text, n):
+    rets = []
+    for _ in range(n):
+        rets.append(generate_image(command_text))
+    return rets
+
+def run_client(callback_get_images):
     while True:
         try:
             print(f"Attempting connection to {SERVER_IP}:{SERVER_PORT}...")
@@ -78,22 +84,21 @@ def run_client():
                 print(f"Received Query: {query}")
                 
                 if query.get('type') == 'query':
-                    command_text = query.get('command', 'UNKNOWN')
+                    command_text = query.get('command')
                     
-                    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    img_b64 = generate_image(command_text)
-                    
-                    response = {
-                        "type": "response",
-                        "client_ip": DEVICE_IP,
-                        "timestamp": timestamp,
-                        "image": img_b64
-                    }
-                    
-                    if send_json(sock, response):
-                        print("Response sent successfully.")
-                    else:
-                        break
+                    imgs = callback_get_images(command_text, 2)
+                    for img in imgs:
+                        response = {
+                            "type": "response",
+                            "client_ip": DEVICE_IP,
+                            "timestamp": datetime.now().strftime("%Y-%m-%d_%H:%M:%S_%f"),
+                            "image": img
+                        }
+                        if send_json(sock, response):
+                            print("Response sent successfully.")
+                        else:
+                            break
+
 
         except ConnectionRefusedError:
             print("Connection failed. Server might be offline.")
@@ -108,4 +113,4 @@ def run_client():
             time.sleep(3)
 
 if __name__ == "__main__":
-    run_client()
+    run_client(get_images_to_respond)
